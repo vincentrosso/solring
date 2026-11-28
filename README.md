@@ -81,4 +81,4 @@ A phone can forward chosen text messages here: `POST /api/text/<TEXT_KEY>` with 
 also works). `TEXT_KEY` is a Pages secret and the only credential; a wrong key gets a 404. Rows land in the `texts` table and show only to the
 moderator, under More, with a button that copies the full address. On an iPhone the sender is a Shortcuts automation (Automation, Message,
 pick a sender or a word, Run Immediately, then "Get Contents of URL" as POST with a JSON field `text` = Shortcut Input). iOS gives no app
-access to texts, so the Beatrix app itself cannot do this.
+access to texts, so the Beatrix app itself cannot do this. Do not add a Sender condition to the automation: with one it never fired. The same text arriving twice within ten minutes is stored once.

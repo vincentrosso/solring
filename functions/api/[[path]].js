@@ -299,6 +299,10 @@ async function takeText(request, env, key) {
   const sender = clean(obj.sender ?? obj.from, 120);
   if (!body) body = clean(Object.entries(obj).filter(([k]) => k !== 'sender' && k !== 'from').map(([, v]) => v).join(' '), 4000);
   if (!body) return fail('empty text', 400);
+  // The same text can come from two forwarders (a phone and a Mac): keep the first copy only.
+  const twin = await env.DB.prepare(
+    "SELECT id FROM texts WHERE body=? AND created_at > strftime('%Y-%m-%dT%H:%M:%SZ','now','-10 minutes') LIMIT 1").bind(body).first();
+  if (twin) { await logHit(env.DB, 'duplicate', request, raw); await bump(env.DB); return json({ ok: true, duplicate: true }); }
   await env.DB.prepare('INSERT INTO texts (sender, body) VALUES (?, ?)').bind(sender, body).run();
   await logHit(env.DB, 'saved', request, raw);
   await bump(env.DB);
