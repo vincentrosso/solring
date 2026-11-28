@@ -77,8 +77,42 @@ While enrolment is open every device that taps a name gets in at once; the earli
 
 ## Forwarded texts
 
-A phone can forward chosen text messages here: `POST /api/text/<TEXT_KEY>` with JSON `{"text": "...", "sender": "..."}` (a plain-text body
-also works). `TEXT_KEY` is a Pages secret and the only credential; a wrong key gets a 404. Rows land in the `texts` table and show only to the
-moderator, under More, with a button that copies the full address. On an iPhone the sender is a Shortcuts automation (Automation, Message,
-pick a sender or a word, Run Immediately, then "Get Contents of URL" as POST with a JSON field `text` = Shortcut Input). iOS gives no app
-access to texts, so the Beatrix app itself cannot do this. Do not add a Sender condition to the automation: with one it never fired. The same text arriving twice within ten minutes is stored once. Opening the same address in a browser (GET) shows the newest text live, with its code in large type.
+Texts (login codes) are forwarded here and shown at once. Built 2026-11-28; working from an iPhone (about 1 s) and from the Mac (2 to 4 s).
+
+**The address.** `https://beatrix.ndex.us/api/text/<TEXT_KEY>`. `TEXT_KEY` is a Pages secret (`wrangler pages secret put TEXT_KEY`) and the
+only credential: a wrong key gets a 404, and anyone holding the address can read the codes. The key is never in this repo.
+
+| Call | What it does |
+|---|---|
+| `POST` | Stores a text. JSON `{"text": "...", "sender": "..."}` or a plain-text body. Field names are matched without regard to case; with no `text` field the other fields are joined. Empty text is refused (400). |
+| `GET` | A live page: the newest code in large type, its age in seconds, click to copy. It asks for new texts every 1.5 s. |
+| `GET ?json=1` | The newest five texts as JSON, for a program. |
+
+**Where it is stored and shown.** Table `texts` (`schema.sql`). Only the moderator sees it: More, Forwarded texts, with a button that copies
+the address, a Delete per row, and "Last attempts" (the last 12 calls: time, outcome, method, type, length, a short sample; kept in
+`settings.text_hits`). Wipe all clears the texts. The same text arriving twice within ten minutes is stored once, so a phone and a Mac can
+both send it.
+
+**Sender 1: iPhone Shortcuts.** Shortcuts, Automation, new, Message. Set "Message contains" to a word in the text (`ClubWPT`), Run
+Immediately, then one action: Get Contents of URL, method POST, request body JSON, one field `text` = Shortcut Input.
+- **Do not set a Sender.** With a Sender condition the automation never fired; removing it fixed it at once.
+- Pressing the play button to test sends an empty text (a 400 in Last attempts). That is expected: there is no message to pass.
+- A blank field name in the JSON body arrives as `{"": "..."}`. The server copes, but name the field `text`.
+- iOS gives apps no access to texts, so the Beatrix app itself cannot do this. Only a Shortcuts automation can.
+
+**Sender 2: the Mac** (`tools/beatrix_textfwd.py`, for a Mac signed in to the same Messages account). It reads
+`~/Library/Messages/chat.db` read-only every 1.5 s, posts each new incoming text containing a configured word, puts the code on the
+clipboard and shows a notification.
+- Config `~/.config/beatrix/textfwd.json`: `{"url": "<the address>", "match": ["ClubWPT"], "sender": "<name>"}`. State (last row handled)
+  in `textfwd.state` beside it; on first run it starts from now, with no backlog.
+- Run it from a launchd agent (`RunAtLoad`, `KeepAlive`, `ThrottleInterval` 30) with output to a log file.
+- **The Python binary that runs it needs Full Disk Access** (System Settings, Privacy & Security). Without it sqlite says "authorization
+  denied"; the script then exits so launchd restarts it with the new rights. Grant it to the real binary, not a shim.
+
+**When a text does not arrive, look before changing anything.** Open More, Forwarded texts, Last attempts.
+- No row at all: the sender never called. On an iPhone that is the automation's trigger (see Sender above), not the server.
+- A row with a 400 or a wrong shape: the body is wrong; the sample shows what came.
+- A row "saved": it worked; look at the list above it.
+
+**Not built.** Nothing reads the codes back out for another program yet (`?json=1` is there for that).
+
