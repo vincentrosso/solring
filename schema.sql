@@ -38,3 +38,11 @@ CREATE TABLE IF NOT EXISTS devices (
   last_seen TEXT
 );
 -- settings.enroll_until: while this time is in the future, the first device to ask for a free seat gets it at once.
+
+-- Texts forwarded from a phone (an iPhone Shortcut posts each matching message to /api/text/<key>). Moderator only.
+CREATE TABLE IF NOT EXISTS texts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  sender TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);

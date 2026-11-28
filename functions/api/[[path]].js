@@ -134,6 +134,8 @@ async function getState(env, role, url) {
     extra.devices = (await db.prepare(
       "SELECT id, role, status, label, created_at, last_seen FROM devices WHERE status!='revoked' ORDER BY status DESC, created_at DESC LIMIT 60"
     ).all()).results;
+    extra.text_url = env.TEXT_KEY ? `${url.origin}/api/text/${env.TEXT_KEY}` : null;
+    extra.texts = (await db.prepare('SELECT id, sender, body, created_at FROM texts ORDER BY id DESC LIMIT 100').all()).results;
   }
   return json({ ...base, ...extra, messages, tasks, held });
 }
@@ -272,12 +274,28 @@ async function postTask(env, role, data) {
   return json({ ok: true });
 }
 
+async function takeText(request, env, key) {
+  if (!env.TEXT_KEY || !sameText(key, env.TEXT_KEY)) return json({ error: 'not found' }, 404);
+  if (request.method !== 'POST') return json({ error: 'post only' }, 405);
+  const raw = (await request.text()).slice(0, 20000);
+  let data = null;
+  try { data = JSON.parse(raw); } catch { /* a plain-text body is fine */ }
+  const obj = data && typeof data === 'object' ? data : {};
+  const body = clean(obj.text ?? obj.body ?? obj.message ?? (data === null ? raw : ''), 4000);
+  if (!body) return json({ error: 'empty' }, 400);
+  await env.DB.prepare('INSERT INTO texts (sender, body) VALUES (?, ?)').bind(clean(obj.sender ?? obj.from, 120), body).run();
+  await bump(env.DB);
+  return json({ ok: true });
+}
+
 export async function onRequest(ctx) {
   const { request, env } = ctx;
   const url = new URL(request.url);
   const path = url.pathname.replace(/^\/api\/?/, '').replace(/\/$/, '');
   if (!env.DB) return json({ error: 'database not bound' }, 500);
   try {
+    // Texts forwarded from a phone (its Shortcut posts here). The key in the address is the only credential.
+    if (path.startsWith('text/')) return await takeText(request, env, path.slice(5));
     const who = await identify(request, env);
     const role = who.role;
     const post = request.method === 'POST';
@@ -309,7 +327,7 @@ export async function onRequest(ctx) {
     }
     if (role !== 'admin') return json({ error: 'not found' }, 404);
     if (path === 'admin/delete') {
-      const table = { message: 'messages', task: 'tasks' }[data.kind];
+      const table = { message: 'messages', task: 'tasks', text: 'texts' }[data.kind];
       if (!table) return json({ error: 'bad kind' }, 400);
       await env.DB.prepare(`DELETE FROM ${table} WHERE id=?`).bind(Number(data.id)).run();
       await bump(env.DB);
@@ -333,7 +351,7 @@ export async function onRequest(ctx) {
     }
     if (path === 'admin/wipe') {
       if (data.confirm !== 'wipe') return json({ error: 'confirm required' }, 400);
-      await env.DB.batch([env.DB.prepare('DELETE FROM messages'), env.DB.prepare('DELETE FROM tasks')]);
+      await env.DB.batch([env.DB.prepare('DELETE FROM messages'), env.DB.prepare('DELETE FROM tasks'), env.DB.prepare('DELETE FROM texts')]);
       await bump(env.DB);
       return json({ ok: true });
     }

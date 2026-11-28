@@ -98,8 +98,10 @@ h2 { font-size:13px; text-transform:uppercase; letter-spacing:.08em; color:var(-
 
 #seats { display:flex; flex-direction:column; gap:10px; }
 #seats button { padding:14px; font-size:18px; }
-#devices { display:flex; flex-direction:column; gap:8px; }
-#devices h2 { padding:0; }
+#devices, #texts { display:flex; flex-direction:column; gap:8px; }
+#devices h2, #texts h2 { padding:0; }
+#texts .dev { white-space:pre-wrap; overflow-wrap:anywhere; }
+#texts .from { color:var(--muted, #888); font-size:12px; }
 .dev { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:9px 12px; font-size:14px; }
 .dev.pending { border-color:var(--sun); background:var(--held); }
 .dev .row { margin-top:6px; }
@@ -215,6 +217,7 @@ textarea:focus, input:focus { outline:2px solid var(--sun); outline-offset:1px; 
         <div class="dev" id="meCard"></div>
         <div class="dev" id="usage" hidden></div>
         <div id="devices" hidden></div>
+        <div id="texts" hidden></div>
         <a class="menu" href="/about/">About Beatrix</a>
         <a class="menu" href="/about/#privacy">Privacy</a>
         <a class="menu" href="/about/#support">Help</a>
@@ -360,6 +363,7 @@ function render() {
   if (pinned) feed.scrollTop = feed.scrollHeight;
 
   renderDevices();
+  renderTexts();
 
   const list = $('tasks');
   list.replaceChildren();
@@ -433,6 +437,27 @@ function renderDevices() {
         pending ? el('button', { class: 'primary', onclick: act('admin/device', { id: d.id, action: 'allow', role: 'paul' }) }, 'Allow as Paul') : null,
         pending ? el('button', { class: 'primary', onclick: act('admin/device', { id: d.id, action: 'allow', role: 'katherine' }) }, 'Allow as Katherine') : null,
         el('button', { class: 'quiet', onclick: act('admin/device', { id: d.id, action: 'remove' }) }, pending ? 'Deny' : 'Remove'))));
+  }
+}
+
+// Admin only: texts a phone forwarded here, newest first.
+function renderTexts() {
+  const box = $('texts');
+  box.hidden = S.role !== 'admin';
+  if (box.hidden) return;
+  const list = S.texts || [];
+  box.replaceChildren(el('h2', {}, 'Forwarded texts' + (list.length ? ' (' + list.length + ')' : '')));
+  if (S.text_url) {
+    const copy = el('button', { onclick: async () => { try { await navigator.clipboard.writeText(S.text_url); copy.textContent = 'Copied'; } catch { prompt('Copy this address', S.text_url); } } }, 'Copy forwarding address');
+    box.append(el('div', { class: 'dev' }, 'A phone Shortcut posts texts to a private address.', el('div', { class: 'row' }, copy)));
+  }
+  if (!list.length) box.append(el('div', { class: 'dev' }, 'None yet.'));
+  for (const t of list) {
+    box.append(el('div', { class: 'dev' },
+      el('div', { class: 'from' }, (t.sender || 'Unknown sender') + ' \u00b7 ' + ago(t.created_at)),
+      t.body,
+      el('div', { class: 'row' }, el('button', { class: 'quiet',
+        onclick: async () => { try { await api('admin/delete', { kind: 'text', id: t.id }); await poll(); } catch {} } }, 'Delete'))));
   }
 }
 

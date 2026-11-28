@@ -74,3 +74,11 @@ A bottom bar is the top-level menu: Chat, Requests (Tasks for staff), Calendar, 
 tap a day to list and add. More holds who you are, About / Privacy / Help, Sign out (a device calls `POST /api/leave`, which deletes its row),
 and for the moderator the Devices panel, AI usage and Wipe all. `#tab=tasks|calendar|more` opens on that tab. On a wide screen Chat stays on the left.
 While enrolment is open every device that taps a name gets in at once; the earlier one-seat rule stranded the App Store reviewer.
+
+## Forwarded texts
+
+A phone can forward chosen text messages here: `POST /api/text/<TEXT_KEY>` with JSON `{"text": "...", "sender": "..."}` (a plain-text body
+also works). `TEXT_KEY` is a Pages secret and the only credential; a wrong key gets a 404. Rows land in the `texts` table and show only to the
+moderator, under More, with a button that copies the full address. On an iPhone the sender is a Shortcuts automation (Automation, Message,
+pick a sender or a word, Run Immediately, then "Get Contents of URL" as POST with a JSON field `text` = Shortcut Input). iOS gives no app
+access to texts, so the Beatrix app itself cannot do this.
