@@ -134,6 +134,7 @@ async function getState(env, role, url) {
     extra.devices = (await db.prepare(
       "SELECT id, role, status, label, created_at, last_seen FROM devices WHERE status!='revoked' ORDER BY status DESC, created_at DESC LIMIT 60"
     ).all()).results;
+    try { extra.text_hits = JSON.parse(s.text_hits || '[]'); } catch { extra.text_hits = []; }
     extra.text_url = env.TEXT_KEY ? `${url.origin}/api/text/${env.TEXT_KEY}` : null;
     extra.texts = (await db.prepare('SELECT id, sender, body, created_at FROM texts ORDER BY id DESC LIMIT 100').all()).results;
   }
@@ -274,16 +275,32 @@ async function postTask(env, role, data) {
   return json({ ok: true });
 }
 
+// Every attempt is logged (settings.text_hits, newest first, last 12) so a failed Shortcut can be told from one that never ran.
+async function logHit(db, outcome, request, raw) {
+  const s = await settings(db);
+  let hits = [];
+  try { hits = JSON.parse(s.text_hits || '[]'); } catch { /* start over */ }
+  hits.unshift({ at: new Date().toISOString(), outcome, method: request.method,
+    type: (request.headers.get('content-type') || '').slice(0, 60), len: raw.length, sample: raw.slice(0, 160) });
+  await setSetting(db, 'text_hits', JSON.stringify(hits.slice(0, 12)));
+}
+
 async function takeText(request, env, key) {
-  if (!env.TEXT_KEY || !sameText(key, env.TEXT_KEY)) return json({ error: 'not found' }, 404);
-  if (request.method !== 'POST') return json({ error: 'post only' }, 405);
-  const raw = (await request.text()).slice(0, 20000);
+  const raw = request.method === 'POST' ? (await request.text()).slice(0, 20000) : '';
+  const fail = async (outcome, status) => { await logHit(env.DB, outcome, request, raw); await bump(env.DB); return json({ error: outcome }, status); };
+  if (!env.TEXT_KEY || !sameText(key.trim(), env.TEXT_KEY)) return fail('wrong key', 404);
+  if (request.method !== 'POST') return fail('not a POST', 405);
   let data = null;
   try { data = JSON.parse(raw); } catch { /* a plain-text body is fine */ }
-  const obj = data && typeof data === 'object' ? data : {};
-  const body = clean(obj.text ?? obj.body ?? obj.message ?? (data === null ? raw : ''), 4000);
-  if (!body) return json({ error: 'empty' }, 400);
-  await env.DB.prepare('INSERT INTO texts (sender, body) VALUES (?, ?)').bind(clean(obj.sender ?? obj.from, 120), body).run();
+  // Field names are matched loosely: a phone keyboard turns "text" into "Text".
+  const obj = {};
+  if (data && typeof data === 'object') for (const [k, v] of Object.entries(data)) obj[k.trim().toLowerCase()] = typeof v === 'string' ? v : JSON.stringify(v);
+  let body = clean(obj.text ?? obj.body ?? obj.message ?? (data === null ? raw : ''), 4000);
+  const sender = clean(obj.sender ?? obj.from, 120);
+  if (!body) body = clean(Object.entries(obj).filter(([k]) => k !== 'sender' && k !== 'from').map(([, v]) => v).join(' '), 4000);
+  if (!body) return fail('empty text', 400);
+  await env.DB.prepare('INSERT INTO texts (sender, body) VALUES (?, ?)').bind(sender, body).run();
+  await logHit(env.DB, 'saved', request, raw);
   await bump(env.DB);
   return json({ ok: true });
 }

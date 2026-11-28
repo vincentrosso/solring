@@ -452,6 +452,9 @@ function renderTexts() {
     box.append(el('div', { class: 'dev' }, 'A phone Shortcut posts texts to a private address.', el('div', { class: 'row' }, copy)));
   }
   if (!list.length) box.append(el('div', { class: 'dev' }, 'None yet.'));
+  const hits = S.text_hits || [];
+  if (hits.length) box.append(el('div', { class: 'dev' }, el('div', { class: 'from' }, 'Last attempts'),
+    hits.map((h) => `${ago(h.at)} \u00b7 ${h.outcome}`).join('\n')));
   for (const t of list) {
     box.append(el('div', { class: 'dev' },
       el('div', { class: 'from' }, (t.sender || 'Unknown sender') + ' \u00b7 ' + ago(t.created_at)),
