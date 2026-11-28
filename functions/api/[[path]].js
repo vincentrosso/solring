@@ -285,10 +285,34 @@ async function logHit(db, outcome, request, raw) {
   await setSetting(db, 'text_hits', JSON.stringify(hits.slice(0, 12)));
 }
 
+const CODE_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex"><title>Latest code</title><style>
+:root{color-scheme:light dark}body{margin:0;font:16px -apple-system,system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;padding:24px 16px;gap:14px}
+#code{font:700 min(22vw,120px)/1 ui-monospace,Menlo,monospace;letter-spacing:.06em;padding:18px 22px;border-radius:18px;border:2px solid #8884;cursor:pointer;user-select:all}
+#code.fresh{border-color:#1a9c4b;color:#1a9c4b}#age{font-size:20px}#old{opacity:.65;font-size:14px;white-space:pre-line;text-align:center}
+</style></head><body><div id="age">Waiting for a text…</div><div id="code" title="Tap to copy">––––––</div><div id="msg"></div><div id="old"></div>
+<script>
+const $=(i)=>document.getElementById(i);let last=0,skew=0,cur=null;
+const digits=(b)=>(b.match(/\\b\\d{4,8}\\b/)||[''])[0];
+function paint(){if(!cur)return;const s=Math.max(0,Math.round((Date.now()+skew-Date.parse(cur.created_at))/1000));
+ $('age').textContent=s<90?s+' seconds ago':Math.round(s/60)+' minutes ago';$('code').className=s<90?'fresh':'';}
+async function tick(){try{const r=await fetch(location.pathname+'?json=1',{cache:'no-store'});const d=await r.json();skew=Date.parse(d.now)-Date.now();
+ const t=d.texts||[];if(t.length){cur=t[0];$('code').textContent=digits(cur.body)||'no code';$('msg').textContent=(cur.sender?cur.sender+': ':'')+cur.body;
+ $('old').textContent=t.slice(1).map((x)=>x.created_at.slice(11,19)+'Z  '+(digits(x.body)||x.body.slice(0,40))).join('\\n');
+ if(cur.id!==last){if(last){document.title='NEW '+digits(cur.body);try{navigator.clipboard.writeText(digits(cur.body))}catch(e){}}last=cur.id;}}paint();}catch(e){}}
+$('code').onclick=()=>{try{navigator.clipboard.writeText($('code').textContent)}catch(e){}};
+tick();setInterval(tick,1500);setInterval(paint,500);
+</script></body></html>`;
+
 async function takeText(request, env, key) {
   const raw = request.method === 'POST' ? (await request.text()).slice(0, 20000) : '';
   const fail = async (outcome, status) => { await logHit(env.DB, outcome, request, raw); await bump(env.DB); return json({ error: outcome }, status); };
   if (!env.TEXT_KEY || !sameText(key.trim(), env.TEXT_KEY)) return fail('wrong key', 404);
+  if (request.method === 'GET') {   // the same private address, opened in a browser, shows the newest texts live
+    const list = (await env.DB.prepare('SELECT id, sender, body, created_at FROM texts ORDER BY id DESC LIMIT 5').all()).results;
+    if (new URL(request.url).searchParams.has('json')) return json({ now: new Date().toISOString(), texts: list });
+    return new Response(CODE_PAGE, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-robots-tag': 'noindex' } });
+  }
   if (request.method !== 'POST') return fail('not a POST', 405);
   let data = null;
   try { data = JSON.parse(raw); } catch { /* a plain-text body is fine */ }
