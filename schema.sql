@@ -56,5 +56,6 @@ CREATE TABLE IF NOT EXISTS inbox (
   body TEXT NOT NULL,
   sorted INTEGER NOT NULL DEFAULT 0,     -- 1 = the assistant (or a person) has looked at it
   task_id INTEGER,                       -- the request it became, if any
+  ref TEXT,                              -- the phone service's id for a call or text (added by hand to the first database: ALTER TABLE inbox ADD COLUMN ref TEXT)
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );

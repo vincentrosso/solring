@@ -455,7 +455,8 @@ function renderInbox() {
   words.addEventListener('focus', () => { inboxEditing = true; });
   const save = (m) => async () => { inboxEditing = false; try { await api('inbox/rule', { mode: m, words: words.value }); await poll(); } catch {} };
   const pick = (m, label) => el('button', { class: mode === m ? 'primary' : '', onclick: save(m) }, label);
-  box.replaceChildren(el('h2', {}, "Paul's texts" + (list.length ? ' (' + list.length + ')' : '')),
+  box.replaceChildren(el('h2', {}, "Paul's texts and calls" + (list.length ? ' (' + list.length + ')' : '')),
+    S.phone_number ? el('div', { class: 'dev' }, `The assistant's number: ${S.phone_number}. Calls and texts to it land here, with voicemail written out.`) : null,
     el('div', { class: 'dev' },
       mode === 'all' ? "Every text Paul's phone forwards is kept here." : mode === 'off' ? 'Nothing is kept. Forwarded texts are dropped.'
         : 'Only texts with one of these words, or from one of these senders, are kept. The rest are dropped and never stored.',

@@ -128,9 +128,12 @@ async function getState(env, role, url) {
   extra.inbox = (await db.prepare('SELECT id, kind, sender, body, sorted, task_id, created_at FROM inbox ORDER BY id DESC LIMIT 100').all()).results;
   extra.inbox_mode = INBOX_MODES.includes(s.inbox_mode) ? s.inbox_mode : 'match';
   extra.inbox_words = s.inbox_words || '';
+  extra.phone_number = s.phone_number || null;
   if (role === 'admin') {
     try { extra.inbox_hits = JSON.parse(s.inbox_hits || '[]'); } catch { extra.inbox_hits = []; }
     extra.inbox_url = env.PAUL_TEXT_KEY ? `${url.origin}/api/inbox/${env.PAUL_TEXT_KEY}` : null;
+    extra.phone_url = env.PHONE_KEY ? `${url.origin}/api/phone/${env.PHONE_KEY}` : null;
+    extra.phone_number = s.phone_number || null;
     extra.ai_today = (await db.prepare(
       "SELECT COUNT(*) AS n FROM messages WHERE author='assistant' AND created_at > strftime('%Y-%m-%dT%H:%M:%SZ','now','-1 day')"
     ).first()).n;
@@ -414,8 +417,89 @@ async function takeInbox(ctx, key) {
   return json({ ok: true, kept: true });
 }
 
+// ---- the assistant's phone number (Twilio) ---------------------------------
+// A number Paul can hand out ("call my assistant"), and where his own phone sends calls he does not answer. Twilio
+// calls these addresses; PHONE_KEY in the address is the credential. Everything that reaches this number is kept (it
+// was addressed to the assistant), whatever the rule for Paul's own texts says.
+//   .../voice     a call arrives: say the greeting, record a message
+//   .../recorded  the recording is ready: store it, write it out with Whisper, sort it
+//   .../sms       a text to the number
+const xml = (body) => new Response(`<?xml version="1.0" encoding="UTF-8"?><Response>${body}</Response>`, { headers: { 'content-type': 'text/xml; charset=utf-8' } });
+const xmlEsc = (t) => String(t).replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]));
+const GREETING = "Hello. You have reached Paul's assistant. Please leave a message after the tone, and it will be passed on.";
+
+async function transcribe(env, id, recUrl, who, secs) {
+  const db = env.DB;
+  let text = '';
+  for (let i = 0; i < 4 && !text; i++) {   // the file can lag the callback by a few seconds
+    try {
+      const res = await fetch(recUrl + '.mp3');
+      if (res.ok) {
+        const buf = new Uint8Array(await res.arrayBuffer());
+        if (buf.length > 800 && env.AI) text = clean((await env.AI.run('@cf/openai/whisper', { audio: [...buf] })).text, 3500);
+        if (buf.length > 800 && !env.AI) break;
+      }
+    } catch (err) { console.log('transcribe failed:', err && err.message); }
+    if (!text) await new Promise((r) => setTimeout(r, 2500));
+  }
+  const body = `Voicemail, ${secs} s${text ? ': ' + text : ' (could not be written out)'}\nListen: ${recUrl}.mp3`;
+  await db.prepare('UPDATE inbox SET body=? WHERE id=?').bind(body, id).run();
+  await bump(db);
+  if (text) await sortInbox(env, id, who, text, 'call');
+}
+
+async function takePhone(ctx, rest) {
+  const { request, env } = ctx;
+  const db = env.DB;
+  const [key, step] = rest.split('/');
+  if (!env.PHONE_KEY || !sameText(String(key || '').trim(), env.PHONE_KEY)) return json({ error: 'not found' }, 404);
+  if (request.method !== 'POST') return json({ error: 'send a POST' }, 405);
+  const f = Object.fromEntries(new URLSearchParams(await request.text()));
+  const from = clean(f.From, 40) || 'Unknown number';
+  const who = f.ForwardedFrom ? `${from} (called Paul's own phone)` : from;
+  const sid = clean(f.CallSid || f.MessageSid, 64);
+  const base = new URL(request.url).origin + `/api/phone/${env.PHONE_KEY}`;
+  if (step === 'sms') {
+    const body = clean(f.Body, 4000);
+    if (body) {
+      const row = await db.prepare("INSERT INTO inbox (kind, sender, body, ref) VALUES ('text',?,?,?) RETURNING id").bind(who + ' → assistant line', body, sid).first();
+      await bump(db);
+      ctx.waitUntil(sortInbox(env, row.id, who, body, 'text'));
+    }
+    return xml('');
+  }
+  if (step === 'voice') {
+    if (sid && !(await db.prepare('SELECT id FROM inbox WHERE ref=?').bind(sid).first())) {
+      await db.prepare("INSERT INTO inbox (kind, sender, body, ref, sorted) VALUES ('call',?,?,?,1)").bind(who, 'Called the assistant line. No message left.', sid).run();
+      await bump(db);
+    }
+    const greeting = clean((await settings(db)).phone_greeting, 400) || GREETING;
+    return xml(`<Say voice="Polly.Joanna">${xmlEsc(greeting)}</Say><Record maxLength="120" playBeep="true" timeout="6" action="${xmlEsc(base + '/recorded')}"/><Say voice="Polly.Joanna">No message was recorded. Goodbye.</Say>`);
+  }
+  if (step === 'recorded') {
+    const rec = clean(f.RecordingUrl, 400), secs = Math.round(Number(f.RecordingDuration) || 0);
+    if (/^https:\/\//.test(rec) && secs >= 1) {
+      let row = sid ? await db.prepare('SELECT id FROM inbox WHERE ref=?').bind(sid).first() : null;
+      const waiting = `Voicemail, ${secs} s. Writing it out...\nListen: ${rec}.mp3`;
+      if (row) await db.prepare('UPDATE inbox SET body=?, sorted=0 WHERE id=?').bind(waiting, row.id).run();
+      else row = await db.prepare("INSERT INTO inbox (kind, sender, body, ref) VALUES ('call',?,?,?) RETURNING id").bind(who, waiting, sid).first();
+      await bump(db);
+      ctx.waitUntil(transcribe(env, row.id, rec, who, secs));
+    }
+    return xml('<Say voice="Polly.Joanna">Thank you. Goodbye.</Say><Hangup/>');
+  }
+  return json({ error: 'not found' }, 404);
+}
+
 async function postInbox(env, role, path, data) {
   const db = env.DB;
+  if (path === 'inbox/phone') {   // moderator: the number to show, and the words the line greets callers with
+    if (role !== 'admin') return json({ error: 'not found' }, 404);
+    if (data.number !== undefined) await setSetting(db, 'phone_number', clean(data.number, 30));
+    if (data.greeting !== undefined) await setSetting(db, 'phone_greeting', clean(data.greeting, 400));
+    await bump(db);
+    return json({ ok: true });
+  }
   if (path === 'inbox/rule') {   // Paul decides what leaves his phone's texts; Katherine and the moderator can set it for him
     if (!INBOX_MODES.includes(data.mode)) return json({ error: 'bad mode' }, 400);
     await setSetting(db, 'inbox_mode', data.mode);
@@ -447,7 +531,8 @@ export async function onRequest(ctx) {
   try {
     // Texts forwarded from a phone (its Shortcut posts here). The key in the address is the only credential.
     if (path.startsWith('text/')) return await takeText(request, env, path.slice(5));
-    if (path.startsWith('inbox/') && !['inbox/rule', 'inbox/delete', 'inbox/task'].includes(path)) return await takeInbox(ctx, path.slice(6));
+    if (path.startsWith('phone/')) return await takePhone(ctx, path.slice(6));
+    if (path.startsWith('inbox/') && !['inbox/rule', 'inbox/delete', 'inbox/task', 'inbox/phone'].includes(path)) return await takeInbox(ctx, path.slice(6));
     const who = await identify(request, env);
     const role = who.role;
     const post = request.method === 'POST';

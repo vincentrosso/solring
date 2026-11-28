@@ -131,5 +131,24 @@ same JSON as above, plus an optional `"kind": "call"` for later). Paul sets the 
 - **Paul's iPhone:** a Shortcuts message automation as in "Sender 1" above, posting to this address. An automation needs a "Message
   contains" value; to forward everything, one automation per common letter works but is clumsy, so prefer a few words on the phone or
   "contains a space", and let the rule here do the filtering. Untested on his phone as of 2026-11-28.
-- Wipe all clears it. Calls are not built: an iPhone gives no access to them (see the project notes for the number-based plan).
+- Wipe all clears it.
+
+## The assistant's phone number (built 2026-11-28; no number bought yet)
+
+A Twilio number Paul can give out ("call my assistant"), which is also where his own phone sends the calls he does not answer (carrier
+call forwarding on no answer). An iPhone gives no app access to calls, so a number that answers is the only way to take them.
+
+Twilio posts to three addresses under `/api/phone/<PHONE_KEY>` (a Pages secret; the moderator's state carries the full address as `phone_url`):
+
+| Address | Set in Twilio as | What it does |
+|---|---|---|
+| `.../voice` | the number's "a call comes in" webhook | Logs the call, says the greeting (`settings.phone_greeting`, or the built-in one), records up to 2 minutes. |
+| `.../recorded` | nothing (the greeting points to it) | Stores the voicemail, writes it out with Workers AI Whisper (free), then Beatrix sorts it like a text. |
+| `.../sms` | the number's "a message comes in" webhook | Stores a text sent to the number and sorts it. |
+
+Everything that reaches the number is kept, whatever the rule for Paul's own texts says, and shows under More, "Paul's texts and calls":
+"Called the assistant line. No message left." or "Voicemail, 23 s: <the words>" with a link to listen. A call that came through Paul's own
+phone is marked so. `POST /api/inbox/phone {number, greeting}` (moderator) sets the number shown on that screen and the greeting.
+Tested 2026-11-28 with made-up Twilio calls and a spoken test file (written out correctly, and a dated request made); no real call yet.
+The column `inbox.ref` was added to the first database by hand (`ALTER TABLE inbox ADD COLUMN ref TEXT`).
 
