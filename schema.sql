@@ -46,3 +46,15 @@ CREATE TABLE IF NOT EXISTS texts (
   body TEXT NOT NULL,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
+
+-- Paul's own incoming texts (and later calls), forwarded from his phone to /api/inbox/<key>. Only what his rule keeps
+-- (settings.inbox_mode all | match | off, settings.inbox_words) is stored. Shown to Paul, Katherine and the moderator.
+CREATE TABLE IF NOT EXISTS inbox (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL DEFAULT 'text',     -- text | call
+  sender TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL,
+  sorted INTEGER NOT NULL DEFAULT 0,     -- 1 = the assistant (or a person) has looked at it
+  task_id INTEGER,                       -- the request it became, if any
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);

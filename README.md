@@ -116,3 +116,20 @@ clipboard and shows a notification.
 
 **Not built.** Nothing reads the codes back out for another program yet (`?json=1` is there for that).
 
+## Paul's texts (built 2026-11-28)
+
+A second, separate address takes the texts that arrive on **Paul's own phone**: `POST /api/inbox/<PAUL_TEXT_KEY>` (its own Pages secret;
+same JSON as above, plus an optional `"kind": "call"` for later). Paul sets the forwarding up on his phone himself.
+
+- **A rule decides what is kept** (More, Paul's texts; Paul, Katherine or the moderator can change it): keep all, keep only texts that
+  contain one of a list of words or senders (the default, with an empty list, so nothing is kept until someone adds words), or keep none.
+  A dropped text is never stored; the attempt log records only its outcome and length.
+- **What is kept** goes in table `inbox` and shows to Paul, Katherine and the moderator, each with Delete and "Make it a request".
+- **Beatrix sorts each kept text** (unless the assistant is Off): a text that needs doing (appointment, bill, delivery, a person's request)
+  becomes a request for Katherine with a due date; codes, marketing and chit-chat are marked "nothing to do". The text goes to the same
+  Workers AI model as the chat, within the same daily cap.
+- **Paul's iPhone:** a Shortcuts message automation as in "Sender 1" above, posting to this address. An automation needs a "Message
+  contains" value; to forward everything, one automation per common letter works but is clumsy, so prefer a few words on the phone or
+  "contains a space", and let the rule here do the filtering. Untested on his phone as of 2026-11-28.
+- Wipe all clears it. Calls are not built: an iPhone gives no access to them (see the project notes for the number-based plan).
+

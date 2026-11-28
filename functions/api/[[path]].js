@@ -125,7 +125,12 @@ async function getState(env, role, url) {
     ? (await db.prepare("SELECT COUNT(*) AS n FROM messages WHERE status='held'").first()).n
     : messages.filter((m) => m.status === 'held').length;
   const extra = {};
+  extra.inbox = (await db.prepare('SELECT id, kind, sender, body, sorted, task_id, created_at FROM inbox ORDER BY id DESC LIMIT 100').all()).results;
+  extra.inbox_mode = INBOX_MODES.includes(s.inbox_mode) ? s.inbox_mode : 'match';
+  extra.inbox_words = s.inbox_words || '';
   if (role === 'admin') {
+    try { extra.inbox_hits = JSON.parse(s.inbox_hits || '[]'); } catch { extra.inbox_hits = []; }
+    extra.inbox_url = env.PAUL_TEXT_KEY ? `${url.origin}/api/inbox/${env.PAUL_TEXT_KEY}` : null;
     extra.ai_today = (await db.prepare(
       "SELECT COUNT(*) AS n FROM messages WHERE author='assistant' AND created_at > strftime('%Y-%m-%dT%H:%M:%SZ','now','-1 day')"
     ).first()).n;
@@ -333,6 +338,107 @@ async function takeText(request, env, key) {
   return json({ ok: true });
 }
 
+// ---- Paul's own texts (and later calls) ------------------------------------
+// Paul's phone forwards its incoming texts to /api/inbox/<PAUL_TEXT_KEY> (he sets that up himself). A rule decides what
+// is kept: all, only texts matching a word or sender, or nothing. What is dropped is never stored. What is kept shows
+// to Paul, Katherine and the moderator, and the assistant turns the ones that need doing into requests for Katherine.
+const INBOX_MODES = ['all', 'match', 'off'];
+const inboxWords = (s) => String(s.inbox_words || '').split(',').map((w) => w.trim().toLowerCase()).filter(Boolean).slice(0, 40);
+const INBOX_PROMPT = `You sort text messages that arrive on Paul's phone for Katherine, his human assistant.
+Decide whether the text needs somebody to DO something: an appointment or a date to keep, a bill or payment, a delivery,
+a request or question from a person, a deadline, something to confirm or reschedule.
+Login codes, marketing, receipts with nothing to do, chit-chat and anything unclear need nothing.
+Reply with ONLY a JSON object: {"task": {"title": "short imperative", "detail": "what Katherine needs to know", "due": "YYYY-MM-DD or null"}}
+or {"task": null} when nothing needs doing.`;
+
+async function sortInbox(env, id, sender, body, kind) {
+  const db = env.DB;
+  if (((await settings(db)).mode || 'auto') === 'off' || !env.AI) return;
+  const used = (await db.prepare(
+    "SELECT COUNT(*) AS n FROM inbox WHERE sorted=1 AND created_at > strftime('%Y-%m-%dT%H:%M:%SZ','now','-1 day')").first()).n;
+  if (used >= DAILY_AI_CAP) return;
+  let task = null;
+  try {
+    const out = parseAi(await env.AI.run(MODEL, { max_tokens: 300, temperature: 0.1, messages: [
+      { role: 'system', content: INBOX_PROMPT + `\nToday is ${new Date().toISOString().slice(0, 10)}.` },
+      { role: 'user', content: `${kind === 'call' ? 'Call' : 'Text'} from ${sender || 'an unknown sender'}:\n${body}` }] }));
+    task = out && out.task && typeof out.task === 'object' ? out.task : null;
+  } catch (err) { console.log('inbox sort failed:', err && err.message); return; }
+  const title = task ? clean(task.title, 140) : '';
+  let taskId = null;
+  if (title) {
+    const row = await db.prepare("INSERT INTO tasks(title,detail,due,created_by) VALUES(?,?,?,'assistant') RETURNING id")
+      .bind(title, clean(`${clean(task.detail, 1200)}\n\nFrom a text${sender ? ' from ' + sender : ''}: ${body}`, 2000), cleanDue(task.due)).first();
+    taskId = row.id;
+  }
+  await db.prepare('UPDATE inbox SET sorted=1, task_id=? WHERE id=?').bind(taskId, id).run();
+  await bump(db);
+}
+
+async function takeInbox(ctx, key) {
+  const { request, env } = ctx;
+  const db = env.DB;
+  const raw = request.method === 'POST' ? (await request.text()).slice(0, 20000) : '';
+  const note = async (outcome) => {   // the last 12 attempts, WITHOUT any of the text: outcome, time and length only
+    const s = await settings(db);
+    let hits = [];
+    try { hits = JSON.parse(s.inbox_hits || '[]'); } catch { /* start over */ }
+    hits.unshift({ at: new Date().toISOString(), outcome, len: raw.length });
+    await setSetting(db, 'inbox_hits', JSON.stringify(hits.slice(0, 12)));
+    await bump(db);
+  };
+  if (!env.PAUL_TEXT_KEY || !sameText(key.trim(), env.PAUL_TEXT_KEY)) return json({ error: 'not found' }, 404);
+  if (request.method !== 'POST') { await note('not a POST'); return json({ error: 'send a POST' }, 405); }
+  let data = null;
+  try { data = JSON.parse(raw); } catch { /* a plain-text body is fine */ }
+  const obj = {};
+  if (data && typeof data === 'object') for (const [k, v] of Object.entries(data)) obj[k.trim().toLowerCase()] = typeof v === 'string' ? v : JSON.stringify(v);
+  const sender = clean(obj.sender ?? obj.from, 120);
+  const kind = obj.kind === 'call' ? 'call' : 'text';
+  let body = clean(obj.text ?? obj.body ?? obj.message ?? (data === null ? raw : ''), 4000);
+  if (!body) body = clean(Object.entries(obj).filter(([k]) => !['sender', 'from', 'kind'].includes(k)).map(([, v]) => v).join(' '), 4000);
+  if (!body) { await note('empty'); return json({ error: 'empty text' }, 400); }
+  const s = await settings(db);
+  const mode = INBOX_MODES.includes(s.inbox_mode) ? s.inbox_mode : 'match';
+  if (mode === 'off') { await note('off: dropped'); return json({ ok: true, kept: false }); }
+  if (mode === 'match') {
+    const hay = (sender + '\n' + body).toLowerCase();
+    if (!inboxWords(s).some((w) => hay.includes(w))) { await note('no match: dropped'); return json({ ok: true, kept: false }); }
+  }
+  const twin = await db.prepare(
+    "SELECT id FROM inbox WHERE body=? AND created_at > strftime('%Y-%m-%dT%H:%M:%SZ','now','-10 minutes') LIMIT 1").bind(body).first();
+  if (twin) { await note('duplicate'); return json({ ok: true, kept: true, duplicate: true }); }
+  const row = await db.prepare('INSERT INTO inbox (kind, sender, body) VALUES (?,?,?) RETURNING id').bind(kind, sender, body).first();
+  await note('kept');
+  ctx.waitUntil(sortInbox(env, row.id, sender, body, kind));
+  return json({ ok: true, kept: true });
+}
+
+async function postInbox(env, role, path, data) {
+  const db = env.DB;
+  if (path === 'inbox/rule') {   // Paul decides what leaves his phone's texts; Katherine and the moderator can set it for him
+    if (!INBOX_MODES.includes(data.mode)) return json({ error: 'bad mode' }, 400);
+    await setSetting(db, 'inbox_mode', data.mode);
+    if (data.words !== undefined) await setSetting(db, 'inbox_words', clean(data.words, 600));
+    await bump(db);
+    return json({ ok: true });
+  }
+  const item = await db.prepare('SELECT * FROM inbox WHERE id=?').bind(Number(data.id)).first();
+  if (!item) return json({ error: 'no such text' }, 404);
+  if (path === 'inbox/delete') {
+    await db.prepare('DELETE FROM inbox WHERE id=?').bind(item.id).run();
+  } else if (path === 'inbox/task') {
+    if (!item.task_id) {
+      const row = await db.prepare('INSERT INTO tasks(title,detail,created_by) VALUES(?,?,?) RETURNING id')
+        .bind(clean(data.title, 140) || clean(item.body, 90), clean(`From a text${item.sender ? ' from ' + item.sender : ''}: ${item.body}`, 2000),
+          role === 'admin' ? 'assistant' : AUTHOR[role]).first();
+      await db.prepare('UPDATE inbox SET sorted=1, task_id=? WHERE id=?').bind(row.id, item.id).run();
+    }
+  } else return json({ error: 'not found' }, 404);
+  await bump(db);
+  return json({ ok: true });
+}
+
 export async function onRequest(ctx) {
   const { request, env } = ctx;
   const url = new URL(request.url);
@@ -341,6 +447,7 @@ export async function onRequest(ctx) {
   try {
     // Texts forwarded from a phone (its Shortcut posts here). The key in the address is the only credential.
     if (path.startsWith('text/')) return await takeText(request, env, path.slice(5));
+    if (path.startsWith('inbox/') && !['inbox/rule', 'inbox/delete', 'inbox/task'].includes(path)) return await takeInbox(ctx, path.slice(6));
     const who = await identify(request, env);
     const role = who.role;
     const post = request.method === 'POST';
@@ -358,6 +465,7 @@ export async function onRequest(ctx) {
     if (!post) return json({ error: 'not found' }, 404);
     if (path === 'message') return await postMessage(ctx, role, data);
     if (path === 'task') return await postTask(env, role, data);
+    if (path.startsWith('inbox/')) return await postInbox(env, role, path, data);
     if (path === 'leave') {   // Sign out on this device: forget it, so it can pick a name again
       if (who.deviceId) { await env.DB.prepare('DELETE FROM devices WHERE id=?').bind(who.deviceId).run(); await bump(env.DB); }
       return json({ ok: true });
@@ -396,7 +504,7 @@ export async function onRequest(ctx) {
     }
     if (path === 'admin/wipe') {
       if (data.confirm !== 'wipe') return json({ error: 'confirm required' }, 400);
-      await env.DB.batch([env.DB.prepare('DELETE FROM messages'), env.DB.prepare('DELETE FROM tasks'), env.DB.prepare('DELETE FROM texts')]);
+      await env.DB.batch([env.DB.prepare('DELETE FROM messages'), env.DB.prepare('DELETE FROM tasks'), env.DB.prepare('DELETE FROM texts'), env.DB.prepare('DELETE FROM inbox')]);
       await bump(env.DB);
       return json({ ok: true });
     }
