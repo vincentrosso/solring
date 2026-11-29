@@ -152,3 +152,9 @@ phone is marked so. `POST /api/inbox/phone {number, greeting}` (moderator) sets 
 Tested 2026-11-28 with made-up Twilio calls and a spoken test file (written out correctly, and a dated request made); no real call yet.
 The column `inbox.ref` was added to the first database by hand (`ALTER TABLE inbox ADD COLUMN ref TEXT`).
 
+**Live since 2026-11-28.** The number is a Twilio local number in area code 651; the account and its keys are outside
+this repo. Twilio serves a recording only to a signed-in caller, so the function fetches the audio with an API key held
+in the Pages secrets `TWILIO_KEY_SID` and `TWILIO_KEY_SECRET` (revocable in the Twilio console; not the account token).
+Without them a voicemail is stored as "could not be written out". Twilio would not sell a number until the account
+had a verified phone and an approved customer profile. While the account is a trial, callers hear a trial notice and
+only verified numbers can reach the line.

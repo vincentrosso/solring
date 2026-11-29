@@ -433,7 +433,9 @@ async function transcribe(env, id, recUrl, who, secs) {
   let text = '';
   for (let i = 0; i < 4 && !text; i++) {   // the file can lag the callback by a few seconds
     try {
-      const res = await fetch(recUrl + '.mp3');
+      // Twilio serves a recording only to a signed-in caller (401 without, seen on the first real call 2026-11-28)
+      const auth = env.TWILIO_KEY_SID && env.TWILIO_KEY_SECRET ? { authorization: 'Basic ' + btoa(env.TWILIO_KEY_SID + ':' + env.TWILIO_KEY_SECRET) } : {};
+      const res = await fetch(recUrl + '.mp3', { headers: auth });
       if (res.ok) {
         const buf = new Uint8Array(await res.arrayBuffer());
         if (buf.length > 800 && env.AI) text = clean((await env.AI.run('@cf/openai/whisper', { audio: [...buf] })).text, 3500);
@@ -442,7 +444,8 @@ async function transcribe(env, id, recUrl, who, secs) {
     } catch (err) { console.log('transcribe failed:', err && err.message); }
     if (!text) await new Promise((r) => setTimeout(r, 2500));
   }
-  const body = `Voicemail, ${secs} s${text ? ': ' + text : ' (could not be written out)'}\nListen: ${recUrl}.mp3`;
+  // the recording link needs a Twilio sign-in, so it is kept only when the words could not be written out
+  const body = text ? `Voicemail, ${secs} s: ${text}` : `Voicemail, ${secs} s (could not be written out)\nListen (Twilio sign-in): ${recUrl}.mp3`;
   await db.prepare('UPDATE inbox SET body=? WHERE id=?').bind(body, id).run();
   await bump(db);
   if (text) await sortInbox(env, id, who, text, 'call');
